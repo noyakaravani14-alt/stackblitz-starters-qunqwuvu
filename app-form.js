@@ -18,6 +18,12 @@ const RATING_QUESTIONS = [
   { key: 'support_response_rating', label: 'מה שביעות רצונך ממהירות הטיפול ומאיכות המענה של המוקד, במקרה שהעובד נתקל בקושי טכני או צורך בהרשאה נוספת?' },
 ];
 
+// שאלות כן/לא בנתוני טיפול
+const ARRIVAL_QUESTIONS = [
+  { key: 'equipment_given_on_arrival', label: 'ציוד ניתן ביום ההגעה' },
+  { key: 'permissions_given_on_arrival', label: 'הרשאות שבוקשו ניתנו ביום ההגעה' },
+];
+
 const state = {
   onboarding_date: new Date().toISOString().slice(0, 10),
   manager_name: '',
@@ -27,6 +33,10 @@ const state = {
   permissions_timing_rating: 3,
   training_quality_rating: 3,
   support_response_rating: 3,
+  equipment_given_on_arrival: null,
+  permissions_given_on_arrival: null,
+  k2_opened_date: null,
+  k2_approval_date: null,
   days_to_resolution: null,
   tickets_first_week: null,
   avg_ticket_resolution_hours: null,
@@ -114,6 +124,25 @@ function renderForm(errorMsg, sending) {
 
       <div class="section">
         <p class="section-title">נתוני טיפול (אם ידוע — לא חובה)</p>
+        ${ARRIVAL_QUESTIONS.map((q) => `
+          <div class="yn-row">
+            <span>${q.label}</span>
+            <div class="toggle" data-key="${q.key}">
+              <button type="button" data-v="true" class="${state[q.key] === true ? 'active-yes' : ''}">כן</button>
+              <button type="button" data-v="false" class="${state[q.key] === false ? 'active-no' : ''}">לא</button>
+            </div>
+          </div>
+        `).join('')}
+        <div class="row2">
+          <div class="field">
+            <label>תאריך פתיחת K2</label>
+            <input type="date" id="f-k2-opened" value="${state.k2_opened_date ?? ''}" />
+          </div>
+          <div class="field">
+            <label>תאריך אישור מנהל והעברת הרשאות ב-K2</label>
+            <input type="date" id="f-k2-approval" value="${state.k2_approval_date ?? ''}" />
+          </div>
+        </div>
         <div class="row2">
           <div class="field">
             <label>ימים מפתיחת K2 עד משתמש תקין</label>
@@ -161,7 +190,25 @@ function renderForm(errorMsg, sending) {
   document.getElementById('f-days').addEventListener('input', (e) => { state.days_to_resolution = e.target.value === '' ? null : Number(e.target.value); });
   document.getElementById('f-tickets').addEventListener('input', (e) => { state.tickets_first_week = e.target.value === '' ? null : Number(e.target.value); });
   document.getElementById('f-hours').addEventListener('input', (e) => { state.avg_ticket_resolution_hours = e.target.value === '' ? null : Number(e.target.value); });
+  document.getElementById('f-k2-opened').addEventListener('change', (e) => { state.k2_opened_date = e.target.value || null; });
+  document.getElementById('f-k2-approval').addEventListener('change', (e) => { state.k2_approval_date = e.target.value || null; });
   document.getElementById('f-comments').addEventListener('input', (e) => { state.comments = e.target.value; });
+
+  // כן/לא — לחיצה חוזרת על הבחירה מבטלת אותה
+  document.querySelectorAll('.toggle[data-key]').forEach((group) => {
+    const key = group.dataset.key;
+    group.querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.v === 'true';
+        state[key] = state[key] === val ? null : val;
+        group.querySelectorAll('button').forEach((b) => {
+          const bVal = b.dataset.v === 'true';
+          b.classList.toggle('active-yes', state[key] === true && bVal);
+          b.classList.toggle('active-no', state[key] === false && !bVal);
+        });
+      });
+    });
+  });
 
   document.querySelectorAll('.rating-mini').forEach((group) => {
     const key = group.dataset.key;
@@ -207,6 +254,10 @@ async function handleSubmit(e) {
   e.preventDefault();
   if (!state.manager_name.trim() || !state.employee_name.trim()) {
     renderForm('נא למלא שם מנהל/ת ושם עובד/ת.', false);
+    return;
+  }
+  if (state.k2_opened_date && state.k2_approval_date && state.k2_approval_date < state.k2_opened_date) {
+    renderForm('תאריך האישור לא יכול להיות לפני תאריך פתיחת K2.', false);
     return;
   }
   renderForm('', true);

@@ -1172,3 +1172,30 @@ tbody tr:hover {
       drop-shadow(0 0 48px rgba(92, 23, 22, 0.6));
   }
 }
+
+
+/* ================= תיקוני טלפון — מסך פתיחה ================= */
+
+/* תמונת הפתיחה ממלאת את כל המסך, גם מאחורי סרגל הדפדפן באייפון */
+.splash-hero-photo {
+  bottom: auto;
+  height: 100vh;
+  height: 100lvh;
+}
+
+/* נעילת גלילה כל עוד מסך הפתיחה מוצג */
+html:has(.splash-hero-photo),
+body:has(.splash-hero-photo) {
+  overflow: hidden;
+  height: 100%;
+}
+
+/* בטלפון: קישור המנהל יורד מתחת לכפתור "בואו נתחיל" */
+@media (max-width: 560px) {
+  .splash-admin-link {
+    position: static;
+    margin-top: 18px;
+    text-shadow: 0 1px 3px rgba(255, 255, 255, 0.6),
+      0 0 12px rgba(255, 255, 255, 0.5);
+  }
+}

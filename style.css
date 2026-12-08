@@ -1199,3 +1199,11 @@ body:has(.splash-hero-photo) {
       0 0 12px rgba(255, 255, 255, 0.5);
   }
 }
+
+/* בטלפון: תמונת רקע לאורך */
+@media (max-width: 560px) {
+  .splash-hero-photo {
+    background-image: url('hero-car-mobile.jpg');
+    background-position: center;
+  }
+}

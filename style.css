@@ -1203,7 +1203,36 @@ body:has(.splash-hero-photo) {
 /* בטלפון: תמונת רקע לאורך */
 @media (max-width: 560px) {
   .splash-hero-photo {
-    background-image: url('hero-car-mobile.jpg');
+    background-image: url('hero-car-mobile.jpg?v=2');
     background-position: center;
   }
+}
+
+/* בטלפון: כיתובים בהירים על הרקע הכהה */
+@media (max-width: 560px) {
+  .splash-eyebrow {
+    color: #ffffff;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+  }
+  .splash-info-box p {
+    color: #ffffff;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+  }
+  .splash-admin-link {
+    color: #ffffff;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* בטלפון: הטקסט מעט נמוך יותר, באמצע השמיים */
+@media (max-width: 560px) {
+  .splash-content {
+    padding-top: 11vh;
+  }
+}
+
+/* קישור המנהל בגופן עברי (IBM Plex Mono לא כולל אותיות עבריות) */
+.splash-admin-link {
+  font-family: 'Assistant', sans-serif;
+  font-size: 13px;
 }

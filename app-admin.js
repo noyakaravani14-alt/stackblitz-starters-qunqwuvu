@@ -5,6 +5,9 @@ let currentSession = null;
 let rows = [];
 let filterYear = 'all';
 let filterMonth = 'all';
+let filterIT = 'all'; // סינון לפי איחורים שאינם באחריות IT
+let offRows = [];          // רשומות סיום העסקה
+let offLoadError = null;
 
 // משקלים לציון המשוקלל - קובעים כמה כל היבט משפיע על ציון הקליטה הכולל
 const WEIGHTS = {
@@ -100,8 +103,16 @@ async function loadRows() {
   return error;
 }
 
+// משובים שלא סומנו (—) תמיד נשארים; מוסתרים רק משובים שסומנו "לא"
+function passesItFilter(r) {
+  if (filterIT === 'no-k2-delay') return r.k2_opened_on_time !== false;
+  if (filterIT === 'no-delay') return r.k2_opened_on_time !== false && r.permissions_on_time !== false;
+  return true;
+}
+
 function getFilteredRows() {
   return rows.filter((r) => {
+    if (!passesItFilter(r)) return false;
     if (!r.onboarding_date) return filterYear === 'all' && filterMonth === 'all';
     const [y, m] = r.onboarding_date.split('-');
     if (filterYear !== 'all' && y !== filterYear) return false;
@@ -141,7 +152,7 @@ async function renderDashboard() {
     </div>
   `;
   const minDelay = new Promise((resolve) => setTimeout(resolve, 1500));
-  const [error] = await Promise.all([loadRows(), minDelay]);
+  const [error] = await Promise.all([loadRows(), loadOffboarding(), minDelay]);
   renderView(error);
 }
 
@@ -179,7 +190,13 @@ function renderView(error) {
           </div>
           <span class="gauge-label" style="font-size:15px;">ציון משוקלל</span>
         </div>
-        ${trendChart(rows)}
+        <div class="big-score-card">
+          <div class="gauge gauge-big" style="--pct:${s.avgRating != null ? Math.round((s.avgRating / 5) * 100) : 0}; --ring:${ringColorForValue(s.avgRating)}">
+            <div class="gauge-inner gauge-inner-big">${s.avgRating != null ? s.avgRating.toFixed(1) : '—'}</div>
+          </div>
+          <span class="gauge-label" style="font-size:15px;">ממוצע דירוג משתמש</span>
+        </div>
+        ${trendChart(rows.filter(passesItFilter))}
         <div class="small-stat-card">
           <span class="small-stat-value">${s.avgTickets != null ? s.avgTickets.toFixed(1) : '—'}</span>
           <span class="small-stat-label">פניות למוקד לאחר הקליטה</span>
@@ -213,6 +230,11 @@ function renderView(error) {
                 return `<option value="${val}" ${filterMonth === val ? 'selected' : ''}>${label}</option>`;
               }).join('')}
             </select>
+            <select id="filter-it">
+              <option value="all" ${filterIT === 'all' ? 'selected' : ''}>כל המשובים</option>
+              <option value="no-k2-delay" ${filterIT === 'no-k2-delay' ? 'selected' : ''}>ללא איחור ב-K2</option>
+              <option value="no-delay" ${filterIT === 'no-delay' ? 'selected' : ''}>ללא איחור ב-K2 או בהרשאות</option>
+            </select>
           </div>
         </div>
         ${filtered.length === 0 ? '<div class="empty-state">אין משובים בטווח שנבחר.</div>' : `
@@ -220,7 +242,7 @@ function renderView(error) {
             <table>
               <thead>
                 <tr>
-                  <th>תאריך</th><th>מנהל/ת</th><th>עובד/ת</th><th>יחידה עסקית</th><th>ציון משוקלל</th><th>דירוג</th><th>הערות</th><th></th>
+                  <th>תאריך</th><th>מנהל/ת</th><th>עובד/ת</th><th>יחידה עסקית</th><th>ציון משוקלל</th><th>דירוג</th><th>K2 בזמן</th><th>הרשאות בזמן</th><th>הערות</th><th></th>
                 </tr>
               </thead>
               <tbody>
@@ -236,6 +258,8 @@ function renderView(error) {
                     <td>${escapeHtml(r.department)}</td>
                     <td><span class="rating-cell ${ws >= 4 ? 'high' : ws <= 2 ? 'low' : 'mid'}">${wsDisplay}</span></td>
                     <td><span class="rating-cell ${r.overall_rating >= 4 ? 'high' : r.overall_rating <= 2 ? 'low' : 'mid'}">${r.overall_rating}</span></td>
+                    <td>${yesNoPill(r.k2_opened_on_time)}</td>
+                    <td>${yesNoPill(r.permissions_on_time)}</td>
                     <td>${hasComment ? '<span class="pill-yes">יש</span>' : '<span class="pill-no">אין</span>'}</td>
                     <td style="text-align:left"><button class="link-btn" data-id="${r.id}">מחיקה</button></td>
                   </tr>
@@ -246,6 +270,8 @@ function renderView(error) {
           </div>
         `}
       </div>
+
+      ${offboardingSection()}
     </div>
   `;
 
@@ -274,6 +300,10 @@ function renderView(error) {
     filterMonth = e.target.value;
     renderView(false);
   });
+  document.getElementById('filter-it')?.addEventListener('change', (e) => {
+    filterIT = e.target.value;
+    renderView(false);
+  });
 
   document.querySelectorAll('.link-btn[data-id]').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
@@ -288,12 +318,400 @@ function renderView(error) {
     });
   });
 
-  document.querySelectorAll('.clickable-row').forEach((tr) => {
+  document.querySelectorAll('.clickable-row[data-row-id]').forEach((tr) => {
     tr.addEventListener('click', () => {
       const row = rows.find((r) => r.id === tr.dataset.rowId);
       if (row) openDetailModal(row);
     });
   });
+
+  bindOffboardingHandlers();
+}
+
+// ================= סיום העסקה =================
+
+const DEPARTMENTS = [
+  'אולם איילון', 'אולם אשדוד', 'אולם באר שבע', 'אולם הרצליה',
+  'אולם חיפה', 'אולם ירושלים', 'אולם כפר סבא', 'אולם מסירה ראם',
+  'אולם נצרת', 'אולם נתניה', 'אולם פתח תקווה', 'אולם ראשון לציון',
+  'הנהלה', 'כספים, רכש, משפטים ואחזקה', 'מוצר',
+  'מוקד מכירות ומוקד AFTERSALE', 'מסחריות ואוטובוסים', 'מערכות מידע',
+  'משאבי אנוש', 'פארק מסירה ראם', 'צי רכב', 'שיווק',
+  'שירות לוגיסטי וחלפים', 'אחר',
+];
+
+async function loadOffboarding() {
+  const { data, error } = await sb
+    .from('offboarding_records')
+    .select('*')
+    .order('termination_date', { ascending: false });
+  offLoadError = error || null;
+  if (!error) offRows = data;
+}
+
+// התאריך של היום (לפי שעון המחשב), בפורמט '2026-12-01'
+function todayLocalISO() {
+  const t = new Date();
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+}
+
+// כמה ימים עברו מהמועד האחרון להחזרת ציוד (סיום העסקה + 14 יום).
+// מחזיר null אם הציוד הוחזר או שהמועד עוד לא עבר.
+function offOverdueDays(o) {
+  if (o.equipment_return_date || !o.termination_date) return null;
+  const deadline = addDays(o.termination_date, 14);
+  const today = todayLocalISO();
+  if (today <= deadline) return null;
+  const toUTC = (iso) => { const [y, m, d] = iso.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+  return Math.round((toUTC(today) - toUTC(deadline)) / 86400000);
+}
+
+function offboardingSection() {
+  const overdueCount = offRows.filter((o) => offOverdueDays(o) != null).length;
+  const body = offLoadError
+    ? '<div class="empty-state">שגיאה בטעינת נתוני סיום העסקה.</div>'
+    : offRows.length === 0
+      ? '<div class="empty-state">עדיין אין רשומות סיום העסקה.</div>'
+      : `
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>תאריך סיום העסקה</th><th>עובד/ת</th><th>מנהל/ת</th><th>יחידה עסקית</th><th>החזרת ציוד</th><th>מייל סגירת רישיונות</th><th>הערות</th><th></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${offRows.map((o) => `
+                <tr class="clickable-row" data-off-id="${escapeHtml(o.id)}" ${offOverdueDays(o) != null ? 'style="background:#F8E1E1;"' : ''}>
+                  <td class="font-mono muted-cell">${escapeHtml(o.termination_date)}</td>
+                  <td>${escapeHtml(o.employee_name)}</td>
+                  <td>${escapeHtml(o.manager_name)}</td>
+                  <td>${escapeHtml(o.department)}</td>
+                  <td>${o.equipment_return_date
+                    ? `<span class="font-mono muted-cell">${escapeHtml(o.equipment_return_date)}</span>`
+                    : offOverdueDays(o) != null
+                      ? `<span class="pill-yes" style="background:#5C1716; color:#FFFFFF;">באיחור ${offOverdueDays(o)} ימים</span>`
+                      : '<span class="pill-no">טרם</span>'}</td>
+                  <td>${o.license_email_sent ? '<span class="pill-yes">נשלח</span>' : '<span class="pill-no">לא נשלח</span>'}</td>
+                  <td>${o.notes && o.notes.trim() ? '<span class="pill-yes">יש</span>' : '<span class="pill-no">אין</span>'}</td>
+                  <td style="text-align:left"><button class="link-btn" data-off-del="${escapeHtml(o.id)}">מחיקה</button></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+
+  return `
+    <div class="card-dark" style="margin-top:24px;">
+      <div class="panel-header panel-header-row">
+        <span>סיום העסקה (${offRows.length})${overdueCount ? ` · <span style="color:#5C1716;">${overdueCount} באיחור בהחזרת ציוד</span>` : ''}</span>
+        <button class="btn-accent" id="off-add-btn" ${offLoadError ? 'disabled' : ''}>+ הוספת סיום העסקה</button>
+      </div>
+      ${body}
+    </div>
+  `;
+}
+
+function bindOffboardingHandlers() {
+  document.getElementById('off-add-btn')?.addEventListener('click', () => openOffboardingModal(null));
+
+  document.querySelectorAll('.clickable-row[data-off-id]').forEach((tr) => {
+    tr.addEventListener('click', () => {
+      const rec = offRows.find((o) => o.id === tr.dataset.offId);
+      if (rec) openOffboardingModal(rec);
+    });
+  });
+
+  document.querySelectorAll('.link-btn[data-off-del]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!confirm('למחוק את רשומת סיום ההעסקה?')) return;
+      const id = btn.dataset.offDel;
+      const { data, error } = await sb.from('offboarding_records').delete().eq('id', id).select();
+      if (error || !data || data.length === 0) {
+        alert('המחיקה נכשלה. נסה/י שוב.');
+        return;
+      }
+      offRows = offRows.filter((o) => o.id !== id);
+      renderView(false);
+    });
+  });
+}
+
+// '2026-12-01' → '01/12/2026'
+function formatDateIL(iso) {
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+// תאריך + מספר ימים, בפורמט '2026-12-15'
+function addDays(iso, days) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+// שני המיילים לסיום העסקה — הניסוחים שסוכמו
+function buildOffboardingEmails(v) {
+  const term = formatDateIL(v.termination_date);
+  const returnBy = formatDateIL(addDays(v.termination_date, 14));
+  return [
+    {
+      title: 'מייל למנהל/ת — תזכורת להחזרת ציוד',
+      subject: `תזכורת: החזרת ציוד מחשוב – ${v.employee_name}`,
+      body:
+`שלום ${v.manager_name},
+
+בהמשך לסיום ההעסקה של ${v.employee_name} מיחידת ${v.department} בתאריך ${term}, נבקש לוודא את החזרת ציוד המחשוב שנופק לעובד/ת: מחשב, מסך, מקלדת, עכבר, טלפון וכל ציוד נוסף.
+
+יש להחזיר את הציוד לצוות מערכות המידע עד ${returnBy}.
+
+לתיאום מועד החזרה, אני זמינה.
+
+תודה`,
+    },
+    {
+      title: "מייל לצוות צ'מפיון — תזכורת השהיית רישיונות וחיובים",
+      subject: `תזכורת: השהיית רישיונות וחיובים – ${v.employee_name}`,
+      body:
+`שלום רב,
+
+תזכורת: ההעסקה של ${v.employee_name} מסתיימת בתאריך ${term}.
+נא לוודא שכלל הרישיונות והחיובים המשויכים למשתמש מושהים החל מתאריך זה.
+
+• שם: ${v.employee_name}
+• יחידה עסקית: ${v.department}
+• מנהל/ת ישיר/ה: ${v.manager_name}
+• תאריך סיום העסקה: ${term}
+
+תודה`,
+    },
+  ];
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // גיבוי לדפדפנים שחוסמים את ה-clipboard
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  }
+}
+
+// rec = null → הוספה חדשה; אחרת → עריכה של רשומה קיימת
+function openOffboardingModal(rec) {
+  document.getElementById('off-modal-root')?.remove();
+
+  const isNew = !rec;
+  const v = rec || {
+    employee_name: '', manager_name: '', department: DEPARTMENTS[0],
+    termination_date: '', equipment_return_date: '', license_email_sent: false, notes: '',
+  };
+  let emailSent = !!v.license_email_sent;
+
+  const root = document.createElement('div');
+  root.id = 'off-modal-root';
+  root.className = 'modal-overlay';
+  root.innerHTML = `
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <div class="eyebrow" style="margin-bottom:4px;">OFFBOARDING</div>
+          <h2 class="modal-title">${isNew ? 'הוספת סיום העסקה' : escapeHtml(v.employee_name)}</h2>
+        </div>
+        <button class="modal-close" id="off-close-btn">✕</button>
+      </div>
+
+      <div class="row2">
+        <div class="field">
+          <label>שם העובד/ת</label>
+          <input id="o-employee" value="${escapeHtml(v.employee_name)}" />
+        </div>
+        <div class="field">
+          <label>שם המנהל/ת</label>
+          <input id="o-manager" value="${escapeHtml(v.manager_name)}" />
+        </div>
+      </div>
+      <div class="field">
+        <label>יחידה עסקית</label>
+        <select id="o-dept">
+          ${DEPARTMENTS.map((d) => `<option value="${escapeHtml(d)}" ${d === v.department ? 'selected' : ''}>${escapeHtml(d)}</option>`).join('')}
+          ${v.department && !DEPARTMENTS.includes(v.department) ? `<option value="${escapeHtml(v.department)}" selected>${escapeHtml(v.department)}</option>` : ''}
+        </select>
+      </div>
+      <div class="row2">
+        <div class="field">
+          <label>תאריך סיום העסקה</label>
+          <input type="date" id="o-term" value="${escapeHtml(v.termination_date || '')}" />
+        </div>
+        <div class="field">
+          <label>תאריך החזרת ציוד</label>
+          <input type="date" id="o-return" value="${escapeHtml(v.equipment_return_date || '')}" />
+        </div>
+      </div>
+      <div class="yn-row" style="margin:8px 0 14px;">
+        <span>נשלח מייל לסגירת רישיונות?</span>
+        <div class="toggle" id="o-email">
+          <button type="button" data-v="true" class="${emailSent ? 'active-yes' : ''}">כן</button>
+          <button type="button" data-v="false" class="${!emailSent ? 'active-no' : ''}">לא</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>הערות</label>
+        <textarea id="o-notes" rows="3" placeholder="הערות על סיום ההעסקה…">${escapeHtml(v.notes)}</textarea>
+      </div>
+
+      <p class="error-text" id="o-error" style="display:none;"></p>
+      <button type="button" class="btn-primary" id="o-save" ${isNew ? '' : 'style="display:none;"'}>${isNew ? 'הוספה' : 'שמירת שינויים'}</button>
+
+      <div id="o-emails"></div>
+    </div>
+  `;
+  document.body.appendChild(root);
+
+  const close = () => root.remove();
+  document.getElementById('off-close-btn').addEventListener('click', close);
+  root.addEventListener('click', (e) => {
+    if (e.target === root) close();
+  });
+
+  root.querySelectorAll('#o-email button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      emailSent = btn.dataset.v === 'true';
+      root.querySelectorAll('#o-email button').forEach((b) => {
+        const bVal = b.dataset.v === 'true';
+        b.classList.toggle('active-yes', emailSent && bVal);
+        b.classList.toggle('active-no', !emailSent && !bVal);
+      });
+    });
+  });
+
+  // --- מיילים מוכנים: נבנים מהפרטים שבחלון ומתעדכנים תוך כדי הקלדה ---
+  const emailsEl = document.getElementById('o-emails');
+  const currentValues = () => ({
+    employee_name: document.getElementById('o-employee').value.trim(),
+    manager_name: document.getElementById('o-manager').value.trim(),
+    department: document.getElementById('o-dept').value,
+    termination_date: document.getElementById('o-term').value,
+  });
+  const renderEmails = () => {
+    const vals = currentValues();
+    if (!vals.employee_name || !vals.manager_name || !vals.termination_date) {
+      emailsEl.innerHTML = `
+        <div class="modal-section">
+          <p class="modal-section-title">מיילים מוכנים</p>
+          <div class="empty-state" style="padding:0;">המיילים יופיעו כאן אחרי מילוי שם עובד/ת, שם מנהל/ת ותאריך סיום העסקה.</div>
+        </div>
+      `;
+      return;
+    }
+    const emails = buildOffboardingEmails(vals);
+    emailsEl.innerHTML = emails.map((m, i) => `
+      <div class="modal-section">
+        <p class="modal-section-title">${m.title}</p>
+        <p class="modal-sub" style="margin:0 0 8px;">נושא: ${escapeHtml(m.subject)}</p>
+        <div style="background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:14px;">
+          <p class="modal-comments">${escapeHtml(m.body)}</p>
+        </div>
+        <div class="btn-row" style="margin-top:10px;">
+          <button type="button" class="btn-accent" data-mail-open="${i}">פתיחה בתוכנת המייל</button>
+          <button type="button" class="btn-accent" data-mail-copy="${i}">העתקת הטקסט</button>
+        </div>
+      </div>
+    `).join('');
+
+    emailsEl.querySelectorAll('[data-mail-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = emails[Number(btn.dataset.mailOpen)];
+        window.location.href = `mailto:?subject=${encodeURIComponent(m.subject)}&body=${encodeURIComponent(m.body)}`;
+      });
+    });
+    emailsEl.querySelectorAll('[data-mail-copy]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const m = emails[Number(btn.dataset.mailCopy)];
+        const ok = await copyText(m.body);
+        btn.textContent = ok ? 'הועתק ✓' : 'ההעתקה נכשלה';
+        setTimeout(() => { btn.textContent = 'העתקת הטקסט'; }, 1500);
+      });
+    });
+  };
+  ['o-employee', 'o-manager', 'o-dept', 'o-term'].forEach((id) => {
+    const el = document.getElementById(id);
+    el.addEventListener('input', renderEmails);
+    el.addEventListener('change', renderEmails);
+  });
+  renderEmails();
+
+  // ברשומה קיימת, כפתור השמירה מופיע רק אחרי ששינית משהו
+  const showSave = () => { document.getElementById('o-save').style.display = ''; };
+  ['o-employee', 'o-manager', 'o-dept', 'o-term', 'o-return', 'o-notes'].forEach((id) => {
+    const el = document.getElementById(id);
+    el.addEventListener('input', showSave);
+    el.addEventListener('change', showSave);
+  });
+  root.querySelectorAll('#o-email button').forEach((btn) => btn.addEventListener('click', showSave));
+
+  const errEl = document.getElementById('o-error');
+  const showError = (msg) => {
+    errEl.textContent = msg;
+    errEl.style.display = 'block';
+  };
+
+  document.getElementById('o-save').addEventListener('click', async () => {
+    const payload = {
+      employee_name: document.getElementById('o-employee').value.trim(),
+      manager_name: document.getElementById('o-manager').value.trim(),
+      department: document.getElementById('o-dept').value,
+      termination_date: document.getElementById('o-term').value || null,
+      equipment_return_date: document.getElementById('o-return').value || null,
+      license_email_sent: emailSent,
+      notes: document.getElementById('o-notes').value.trim() || null,
+    };
+    if (!payload.employee_name || !payload.manager_name || !payload.termination_date) {
+      showError('נא למלא שם עובד/ת, שם מנהל/ת ותאריך סיום העסקה.');
+      return;
+    }
+
+    const saveBtn = document.getElementById('o-save');
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'שומר…';
+    errEl.style.display = 'none';
+
+    const query = isNew
+      ? sb.from('offboarding_records').insert([payload]).select()
+      : sb.from('offboarding_records').update(payload).eq('id', rec.id).select();
+    const { data, error } = await query;
+
+    if (error || !data || data.length === 0) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = isNew ? 'הוספה' : 'שמירת שינויים';
+      showError(`השמירה נכשלה. ${error?.message ? `(${error.message})` : 'נסה/י שוב.'}`);
+      return;
+    }
+
+    const saved = data[0];
+    offRows = isNew ? [saved, ...offRows] : offRows.map((o) => (o.id === saved.id ? saved : o));
+    offRows.sort((a, b) => (b.termination_date || '').localeCompare(a.termination_date || ''));
+    close();
+    renderView(false);
+  });
+}
+
+// כן / לא / טרם צוין — לעמודות "טיפול IT" בטבלה
+function yesNoPill(v) {
+  if (v === true) return '<span class="pill-yes">כן</span>';
+  if (v === false) return '<span class="pill-no">לא</span>';
+  return '<span class="muted-cell">—</span>';
 }
 
 function ringColorForValue(value) {
@@ -587,6 +1005,10 @@ function openDetailModal(r) {
 
       <div class="modal-section">
         <p class="modal-section-title">נתוני טיפול</p>
+        <div class="modal-rating-row"><span>ציוד ניתן ביום ההגעה</span><span>${r.equipment_given_on_arrival === true ? 'כן' : r.equipment_given_on_arrival === false ? 'לא' : '—'}</span></div>
+        <div class="modal-rating-row"><span>הרשאות שבוקשו ניתנו ביום ההגעה</span><span>${r.permissions_given_on_arrival === true ? 'כן' : r.permissions_given_on_arrival === false ? 'לא' : '—'}</span></div>
+        <div class="modal-rating-row"><span>תאריך פתיחת K2</span><span>${r.k2_opened_date ?? '—'}</span></div>
+        <div class="modal-rating-row"><span>תאריך אישור מנהל והעברת הרשאות ב-K2</span><span>${r.k2_approval_date ?? '—'}</span></div>
         <div class="modal-rating-row"><span>ימים K2 עד משתמש תקין</span><span>${r.days_to_resolution ?? '—'}</span></div>
         <div class="modal-rating-row"><span>פניות למוקד לאחר הקליטה</span><span>${r.tickets_first_week ?? '—'}</span></div>
         <div class="modal-rating-row"><span>זמן ממוצע לפתרון פניה (שעות)</span><span>${r.avg_ticket_resolution_hours ?? '—'}</span></div>
@@ -596,14 +1018,101 @@ function openDetailModal(r) {
         <p class="modal-section-title">הערות והצעות לשיפור</p>
         <p class="modal-comments">${r.comments && r.comments.trim() ? escapeHtml(r.comments) : 'לא נכתבו הערות.'}</p>
       </div>
+
+      <div class="modal-section">
+        <p class="modal-section-title">טיפול IT</p>
+        <div class="yn-row">
+          <span>K2 נפתח בזמן?</span>
+          <div class="toggle" data-key="k2_opened_on_time">
+            <button type="button" data-v="true" class="${r.k2_opened_on_time === true ? 'active-yes' : ''}">כן</button>
+            <button type="button" data-v="false" class="${r.k2_opened_on_time === false ? 'active-no' : ''}">לא</button>
+          </div>
+        </div>
+        <div class="yn-row">
+          <span>ההרשאות ואישור המנהל הועברו בזמן?</span>
+          <div class="toggle" data-key="permissions_on_time">
+            <button type="button" data-v="true" class="${r.permissions_on_time === true ? 'active-yes' : ''}">כן</button>
+            <button type="button" data-v="false" class="${r.permissions_on_time === false ? 'active-no' : ''}">לא</button>
+          </div>
+        </div>
+        <div class="field" style="margin-top:12px;">
+          <label>הערת מנהל IT</label>
+          <textarea id="admin-note" rows="3" placeholder="הערה פנימית על המשוב…">${escapeHtml(r.admin_note)}</textarea>
+        </div>
+        <p class="error-text" id="admin-save-error" style="display:none;"></p>
+        <button type="button" class="btn-primary" id="admin-save-btn">שמירה</button>
+      </div>
     </div>
   `;
   document.body.appendChild(root);
+
+  // --- טיפול IT: כן/לא + הערה ---
+  const draft = {
+    k2_opened_on_time: r.k2_opened_on_time ?? null,
+    permissions_on_time: r.permissions_on_time ?? null,
+  };
+
+  root.querySelectorAll('.toggle[data-key]').forEach((group) => {
+    const key = group.dataset.key;
+    group.querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.v === 'true';
+        // לחיצה חוזרת על הבחירה הנוכחית מבטלת אותה
+        draft[key] = draft[key] === val ? null : val;
+        group.querySelectorAll('button').forEach((b) => {
+          const bVal = b.dataset.v === 'true';
+          b.classList.toggle('active-yes', draft[key] === true && bVal);
+          b.classList.toggle('active-no', draft[key] === false && !bVal);
+        });
+      });
+    });
+  });
+
+  const saveBtn = document.getElementById('admin-save-btn');
+  const saveError = document.getElementById('admin-save-error');
+  saveBtn.addEventListener('click', async () => {
+    const note = document.getElementById('admin-note').value.trim();
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'שומר…';
+    saveError.style.display = 'none';
+
+    const { data, error } = await sb
+      .from('feedback_responses')
+      .update({
+        k2_opened_on_time: draft.k2_opened_on_time,
+        permissions_on_time: draft.permissions_on_time,
+        admin_note: note || null,
+      })
+      .eq('id', r.id)
+      .select();
+
+    saveBtn.disabled = false;
+    if (error || !data || data.length === 0) {
+      saveBtn.textContent = 'שמירה';
+      saveError.textContent = 'השמירה נכשלה. נסה/י שוב.';
+      saveError.style.display = 'block';
+      return;
+    }
+    Object.assign(r, data[0]); // מעדכן גם את הנתונים לייצוא לאקסל
+    renderView(false); // מרענן את הטבלה מאחורי החלון, כדי שהסימון יופיע מיד
+    saveBtn.textContent = 'נשמר ✓';
+    setTimeout(() => { saveBtn.textContent = 'שמירה'; }, 1500);
+  });
 
   const close = () => root.remove();
   document.getElementById('modal-close-btn').addEventListener('click', close);
   root.addEventListener('click', (e) => {
     if (e.target === root) close();
+  });
+}
+
+function applyCalibri(sheet) {
+  sheet.eachRow({ includeEmpty: true }, (row) => {
+    row.eachCell({ includeEmpty: true }, (cell) => {
+      const font = { ...(cell.font || {}) };
+      delete font.scheme; // בלי scheme — אחרת אקסל לוקח את גופן ערכת הנושא
+      cell.font = { size: 11, ...font, name: 'Calibri', family: 2 };
+    });
   });
 }
 
@@ -629,7 +1138,12 @@ function exportToExcel(rows) {
     'ימים מפתיחת K2 עד משתמש תקין', 'מספר פניות למוקד לאחר יום הקליטה',
     'זמן ממוצע לפתרון פניה (שעות)', 'ציון משוקלל (1-5)', 'דירוג כללי לחוויית הקליטה (1-5)',
     'הערות והצעות לשיפור',
+    'תאריך פתיחת K2', 'תאריך אישור מנהל והעברת הרשאות ב-K2',
+    'K2 נפתח בזמן', 'הרשאות ואישור מנהל בזמן', 'הערת מנהל IT',
+    'ציוד ניתן ביום ההגעה', 'הרשאות שבוקשו ניתנו ביום ההגעה',
   ];
+
+  const yesNo = (v) => (v === true ? 'כן' : v === false ? 'לא' : '');
 
   const rawSheet = workbook.addWorksheet('משוב קליטה', {
     views: [{ rightToLeft: true, state: 'frozen', ySplit: 2 }],
@@ -662,11 +1176,14 @@ function exportToExcel(rows) {
       r.days_to_resolution ?? '', r.tickets_first_week ?? '',
       r.avg_ticket_resolution_hours ?? '', ws != null ? Math.round(ws * 100) / 100 : '',
       r.overall_rating, r.comments,
+      r.k2_opened_date ?? '', r.k2_approval_date ?? '',
+      yesNo(r.k2_opened_on_time), yesNo(r.permissions_on_time), r.admin_note ?? '',
+      yesNo(r.equipment_given_on_arrival), yesNo(r.permissions_given_on_arrival),
     ]);
     row.height = 20;
     row.eachCell((cell, colNumber) => {
       cell.border = { top: BORDER, bottom: BORDER, left: BORDER, right: BORDER };
-      cell.alignment = { vertical: 'middle', horizontal: colNumber >= 5 && colNumber <= 13 ? 'center' : 'right', wrapText: colNumber === 14 };
+      cell.alignment = { vertical: 'middle', horizontal: colNumber >= 5 && colNumber <= 13 ? 'center' : 'right', wrapText: colNumber === 14 || colNumber === 19 };
       if (i % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT } };
       if (colNumber === 12 || colNumber === 13) {
         const v = cell.value;
@@ -681,6 +1198,9 @@ function exportToExcel(rows) {
     { width: 24 }, { width: 20 }, { width: 20 }, { width: 18 },
     { width: 22 }, { width: 18 }, { width: 16 },
     { width: 16 }, { width: 18 }, { width: 36 },
+    { width: 16 }, { width: 22 },
+    { width: 14 }, { width: 20 }, { width: 36 },
+    { width: 18 }, { width: 26 },
   ];
   rawSheet.autoFilter = { from: { row: 2, column: 1 }, to: { row: 2, column: rawHeader.length } };
 
@@ -744,6 +1264,9 @@ function exportToExcel(rows) {
     wRow.getCell(2).alignment = { horizontal: 'center' };
     wRow.getCell(2).font = { color: { argb: 'FF6E6862' } };
   });
+
+  // גופן Calibri קבוע לכל התאים (גם לעברית — אחרת אקסל עלול להחליף לגופן אחר)
+  [rawSheet, summarySheet].forEach(applyCalibri);
 
   const dateStr = new Date().toISOString().slice(0, 10);
   workbook.xlsx.writeBuffer().then((buffer) => {
